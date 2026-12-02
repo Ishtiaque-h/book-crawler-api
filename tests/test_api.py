@@ -1,5 +1,6 @@
 import json
 import asyncio, sys, pytest, pytest_asyncio
+from types import SimpleNamespace
 from unittest.mock import patch
 from httpx import AsyncClient, ASGITransport
 from utils.settings import settings
@@ -315,3 +316,25 @@ async def test_request_logs_structured_json(client, valid_headers):
     assert log_data["status_code"] == 200
     assert log_data["duration_ms"] >= 0
     assert log_data["request_id"] == resp.headers["X-Request-ID"]
+
+@pytest.mark.asyncio
+async def test_failed_request_logs_error_and_reraises(client, valid_headers):
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated database failure")
+
+    with patch.object(api_main, "db") as mock_db, patch.object(request_logger, "error") as mock_error:
+        mock_db.books.find.side_effect = boom
+        with pytest.raises(RuntimeError, match="simulated database failure"):
+            await client.get("/books", headers=valid_headers)
+
+    mock_error.assert_called_once()
+    raw_message = mock_error.call_args[0][0]
+    error_data = json.loads(raw_message)
+
+    assert error_data["event"] == "http_request_failed"
+    assert error_data["method"] == "GET"
+    assert error_data["path"] == "/books"
+    assert error_data["status_code"] == 500
+    assert error_data["duration_ms"] >= 0
+    assert "request_id" in error_data
+    assert error_data["error_type"] == "RuntimeError"
