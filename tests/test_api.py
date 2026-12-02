@@ -1,8 +1,9 @@
+import json
 import asyncio, sys, pytest, pytest_asyncio
 from unittest.mock import patch
 from httpx import AsyncClient, ASGITransport
 from utils.settings import settings
-from api.main import app, limiter
+from api.main import app, limiter, request_logger
 from datetime import datetime
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -281,3 +282,36 @@ async def test_changes_pagination_boundary(client, valid_headers):
     assert data["page"] == 1
     assert data["total_count"] == 1
     assert len(data["changes"]) == 1
+
+@pytest.mark.asyncio
+async def test_response_contains_request_id(client, valid_headers):
+    resp = await client.get("/books", headers=valid_headers)
+    assert resp.status_code == 200
+    assert "X-Request-ID" in resp.headers
+
+@pytest.mark.asyncio
+async def test_existing_request_id_is_preserved(client, valid_headers):
+    headers = {
+        **valid_headers,
+        "X-Request-ID": "test-request-123",
+    }
+    resp = await client.get("/books", headers=headers)
+    assert resp.headers["X-Request-ID"] == "test-request-123"
+
+@pytest.mark.asyncio
+async def test_request_logs_structured_json(client, valid_headers):
+    with patch.object(request_logger, "info") as mock_info:
+        resp = await client.get("/books", headers=valid_headers)
+
+    assert resp.status_code == 200
+    mock_info.assert_called_once()
+
+    raw_message = mock_info.call_args[0][0]
+    log_data = json.loads(raw_message)
+
+    assert log_data["event"] == "http_request"
+    assert log_data["method"] == "GET"
+    assert log_data["path"] == "/books"
+    assert log_data["status_code"] == 200
+    assert log_data["duration_ms"] >= 0
+    assert log_data["request_id"] == resp.headers["X-Request-ID"]

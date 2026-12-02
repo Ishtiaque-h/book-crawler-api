@@ -1,3 +1,7 @@
+import json
+import logging
+import time
+import uuid
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Depends, Request, Security, Query
 from fastapi.security.api_key import APIKeyHeader
@@ -150,3 +154,47 @@ def custom_openapi():
 
 app.openapi = custom_openapi
 
+request_logger = logging.getLogger("api.request")
+if not request_logger.handlers:
+    handler = logging.StreamHandler()
+    request_logger.addHandler(handler)
+
+request_logger.setLevel(logging.INFO)
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    request_id = (
+        request.headers.get("X-Request-ID")
+        or str(uuid.uuid4())
+    )
+
+    start = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        log_data = {
+            "event": "http_request",
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms
+        }
+        request_logger.info(json.dumps(log_data))
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    except Exception as e:
+        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        error_data = {
+            "event": "http_request_failed",
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": 500,
+            "duration_ms": duration_ms,
+            "error_type": type(e).__name__
+        }
+        request_logger.error(json.dumps(error_data))
+        raise
