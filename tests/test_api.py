@@ -1,4 +1,5 @@
 import json
+from prometheus_client import REGISTRY
 import asyncio, sys, pytest, pytest_asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -338,3 +339,13 @@ async def test_failed_request_logs_error_and_reraises(client, valid_headers):
     assert error_data["duration_ms"] >= 0
     assert "request_id" in error_data
     assert error_data["error_type"] == "RuntimeError"
+
+@pytest.mark.asyncio
+async def test_metrics_endpoint_exposes_prometheus_metrics(
+    client, valid_headers
+):
+    await client.get("/books", headers=valid_headers)
+    resp = await client.get("/metrics")
+    assert resp.status_code == 200
+    assert "http_requests_total" in resp.text
+    assert "http_request_duration_seconds" in resp.text

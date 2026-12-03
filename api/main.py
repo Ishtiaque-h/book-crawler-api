@@ -3,7 +3,7 @@ import logging
 import time
 import uuid
 from typing import Optional
-from fastapi import FastAPI, HTTPException, Depends, Request, Security, Query
+from fastapi import FastAPI, HTTPException, Depends, Request, Response, Security, Query
 from fastapi.security.api_key import APIKeyHeader
 from fastapi.openapi.models import APIKey
 from fastapi.openapi.utils import get_openapi
@@ -16,6 +16,7 @@ from utils.settings import settings
 from utils.auth import check_api_key
 from models.params import QueryParams
 from models.constants import Change_Status
+from prometheus_client import Counter, Histogram, CONTENT_TYPE_LATEST, generate_latest
 
 
 limiter = Limiter(
@@ -154,6 +155,24 @@ def custom_openapi():
 
 app.openapi = custom_openapi
 
+REQUEST_COUNT = Counter(
+    "http_requests_total",
+    "Total HTTP requests",
+    ["method", "path", "status_code"],
+)
+
+REQUEST_LATENCY = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request latency",
+    ["method", "path"],
+)
+
+HTTP_ERRORS = Counter(
+    "http_errors_total",
+    "Total HTTP error responses",
+    ["method", "path", "status_code"],
+)
+
 request_logger = logging.getLogger("api.request")
 if not request_logger.handlers:
     handler = logging.StreamHandler()
@@ -173,6 +192,25 @@ async def log_requests(request: Request, call_next):
     try:
         response = await call_next(request)
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
+
+        REQUEST_COUNT.labels(
+            method=request.method,
+            path=request.url.path,
+            status_code=response.status_code,
+        ).inc()
+
+        REQUEST_LATENCY.labels(
+            method=request.method,
+            path=request.url.path,
+        ).observe(duration_ms)
+
+        if response.status_code >= 400:
+            HTTP_ERRORS.labels(
+                method=request.method,
+                path=request.url.path,
+                status_code=response.status_code,
+            ).inc()
+
         log_data = {
             "event": "http_request",
             "request_id": request_id,
@@ -187,6 +225,24 @@ async def log_requests(request: Request, call_next):
 
     except Exception as e:
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
+
+        REQUEST_COUNT.labels(
+            method=request.method,
+            path=request.url.path,
+            status_code="500",
+        ).inc()
+
+        REQUEST_LATENCY.labels(
+            method=request.method,
+            path=request.url.path,
+        ).observe(duration_ms)
+
+        HTTP_ERRORS.labels(
+            method=request.method,
+            path=request.url.path,
+            status_code="500",
+        ).inc()
+
         error_data = {
             "event": "http_request_failed",
             "request_id": request_id,
@@ -198,3 +254,10 @@ async def log_requests(request: Request, call_next):
         }
         request_logger.error(json.dumps(error_data))
         raise
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics():
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST,
+    )
