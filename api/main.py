@@ -194,7 +194,7 @@ async def log_requests(request: Request, call_next):
         route = request.scope.get("route")
         metric_path = getattr(route, "path", "unmatched")
         duration_seconds = time.perf_counter() - start
-        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        duration_ms = round(duration_seconds * 1000, 2)
 
         REQUEST_COUNT.labels(
             method=request.method,
@@ -227,23 +227,25 @@ async def log_requests(request: Request, call_next):
         return response
 
     except Exception as e:
+        route = request.scope.get("route")
+        metric_path = getattr(route, "path", "unmatched")
         duration_seconds = time.perf_counter() - start
-        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        duration_ms = round(duration_seconds * 1000, 2)
 
         REQUEST_COUNT.labels(
             method=request.method,
-            path=request.url.path,
+            path=metric_path,
             status_code="500",
         ).inc()
 
         REQUEST_LATENCY.labels(
             method=request.method,
-            path=request.url.path,
+            path=metric_path,
         ).observe(duration_seconds)
 
         HTTP_ERRORS.labels(
             method=request.method,
-            path=request.url.path,
+            path=metric_path,
             status_code="500",
         ).inc()
 
