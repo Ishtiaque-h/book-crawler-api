@@ -349,3 +349,47 @@ async def test_metrics_endpoint_exposes_prometheus_metrics(
     assert resp.status_code == 200
     assert "http_requests_total" in resp.text
     assert "http_request_duration_seconds" in resp.text
+
+@pytest.mark.asyncio
+async def test_metrics_increment_on_success_and_error(
+    client, valid_headers
+):
+    success_labels = {
+        "method": "GET",
+        "path": "/books",
+        "status_code": "200",
+    }
+    error_labels = {
+        "method": "GET",
+        "path": "/books",
+        "status_code": "401",
+    }
+
+    before_ok = (
+        REGISTRY.get_sample_value("http_requests_total", success_labels)
+        or 0.0
+    )
+    before_err = (
+        REGISTRY.get_sample_value("http_errors_total", error_labels)
+        or 0.0
+    )
+
+    ok_resp = await client.get("/books", headers=valid_headers)
+    assert ok_resp.status_code == 200
+
+    err_resp = await client.get("/books")
+    assert err_resp.status_code == 401
+
+    after_ok = REGISTRY.get_sample_value(
+        "http_requests_total", success_labels
+    )
+    after_err = REGISTRY.get_sample_value(
+        "http_errors_total", error_labels
+    )
+
+    assert after_ok == before_ok + 1.0
+    assert after_err == before_err + 1.0
+
+    metrics_resp = await client.get("/metrics")
+    assert 'path="/books",status_code="200"' in metrics_resp.text
+    assert 'path="/books",status_code="401"' in metrics_resp.text
