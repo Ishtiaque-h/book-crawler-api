@@ -17,6 +17,7 @@ from utils.auth import check_api_key
 from models.params import QueryParams
 from models.constants import Change_Status
 from prometheus_client import Counter, Histogram, CONTENT_TYPE_LATEST, generate_latest
+from utils.cache import get_cached_book, cache_book
 
 
 limiter = Limiter(
@@ -96,6 +97,11 @@ async def get_single_book(
     
     if not ObjectId.is_valid(book_id):
         raise HTTPException(status_code=400, detail="invalid id")
+
+    cached_book = await get_cached_book(book_id)
+
+    if cached_book is not None:
+        return cached_book
     
     projection = {"raw_html": 0, "crawled_at": 0, "content_hash": 0}
     
@@ -105,6 +111,8 @@ async def get_single_book(
         raise HTTPException(status_code=404, detail="not found")
 
     book["_id"] = str(book["_id"])
+
+    await cache_book(book_id, book)
     
     return book
 

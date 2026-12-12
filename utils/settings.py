@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     SCHEDULER_MINUTE:int
     GENERATE_CHANGE_REPORT:bool
     REDIS_URI:str
+    CACHE_TTL_SECONDS:int = 300
     API_KEY:str
     API_KEY_NAME:str
     LIMITER_FREQUENCY:str

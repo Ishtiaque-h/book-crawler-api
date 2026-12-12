@@ -14,6 +14,7 @@ jobs:
       MONGO_URI: mongodb://localhost:27017
       MONGO_DB: book_crawler_ci
       REDIS_URI: redis://localhost:6379/0
+      CACHE_TTL: "300"
 
       CRAWL_URL: https://books.toscrape.com
       SCHEDULER_HOUR: 12

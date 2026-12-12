@@ -89,6 +89,7 @@ All variables are loaded from `.env` in the project root.
 | `SCHEDULER_MINUTE` | Scheduler minute | `0` |
 | `GENERATE_CHANGE_REPORT` | Enable JSON report generation | `True` |
 | `REDIS_URI` | Redis URI for rate limiting | `redis://localhost:6379/0` |
+| `CACHE_TTL` | Redis cache entry TTL in seconds | `300` |
 | `API_KEY` | API key value expected by server | `my-secret-key` |
 | `API_KEY_NAME` | Header name used for API key | `API-KEY` |
 | `LIMITER_FREQUENCY` | Rate-limit quota | `100` |

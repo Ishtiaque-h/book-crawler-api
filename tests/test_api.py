@@ -2,7 +2,7 @@ import json
 from prometheus_client import REGISTRY
 import asyncio, sys, pytest, pytest_asyncio
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 from httpx import AsyncClient, ASGITransport
 from utils.settings import settings
 from api.main import app, limiter, request_logger
@@ -10,6 +10,9 @@ from datetime import datetime
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
 import api.main as api_main
+from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+import utils.cache as cache_module
 
 
 if sys.platform.startswith("win"):
@@ -85,7 +88,7 @@ async def seeded_test_db(monkeypatch):
     test_client.close()
 
 @pytest_asyncio.fixture
-async def client(seeded_test_db):
+async def client(seeded_test_db, test_cache_client):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
@@ -95,6 +98,24 @@ async def client(seeded_test_db):
 def valid_headers():
     return {"API-KEY": settings.API_KEY}
 
+@pytest_asyncio.fixture
+async def test_cache_client(monkeypatch):
+    redis_client = Redis.from_url(
+        settings.REDIS_URI,
+        decode_responses=True,
+    )
+
+    monkeypatch.setattr(
+        cache_module,
+        "cache_client",
+        redis_client,
+
+    )
+
+    try:
+        yield redis_client
+    finally:
+        await redis_client.aclose()
 
 @pytest.mark.asyncio
 async def test_get_books_no_auth(client):
@@ -393,3 +414,80 @@ async def test_metrics_increment_on_success_and_error(
     metrics_resp = await client.get("/metrics")
     assert 'path="/books",status_code="200"' in metrics_resp.text
     assert 'path="/books",status_code="401"' in metrics_resp.text
+
+@pytest.mark.asyncio
+async def test_cache_miss_populates_redis(
+    client, valid_headers, seeded_test_db, test_cache_client,
+):
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    cache_key = cache_module.book_cache_key(book_id)
+
+    await test_cache_client.delete(cache_key)
+    try:
+        assert await test_cache_client.exists(cache_key) == 0
+        detail_resp = await client.get(f"/books/{book_id}", headers=valid_headers)
+        assert detail_resp.status_code == 200
+        cached_value = await test_cache_client.get(cache_key)
+        assert cached_value is not None
+        assert json.loads(cached_value) == detail_resp.json()
+        ttl = await test_cache_client.ttl(cache_key)
+        assert 0 < ttl <= settings.CACHE_TTL_SECONDS
+
+    finally:
+        await test_cache_client.delete(cache_key)
+
+@pytest.mark.asyncio
+async def test_cache_hit_skips_mongodb(
+    client, valid_headers, seeded_test_db, test_cache_client, monkeypatch
+):
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    cache_key = cache_module.book_cache_key(book_id)
+    await test_cache_client.delete(cache_key)
+
+    try:
+        assert await test_cache_client.exists(cache_key) == 0
+        first_resp = await client.get(f"/books/{book_id}", headers=valid_headers)
+        assert first_resp.status_code == 200
+        mock_find_one = AsyncMock(
+            side_effect=RuntimeError("MongoDB should not be called")
+        )
+        mock_db = SimpleNamespace(
+            books=SimpleNamespace(find_one=mock_find_one)
+        )
+        monkeypatch.setattr(api_main, "db", mock_db)
+        second_resp = await client.get(f"/books/{book_id}", headers=valid_headers)
+        assert second_resp.status_code == 200
+        assert second_resp.json() == first_resp.json()
+        mock_find_one.assert_not_called()
+
+    finally:
+        await test_cache_client.delete(cache_key)
+
+@pytest.mark.asyncio
+async def test_cache_failure_falls_back_to_mongodb(
+    client, valid_headers, seeded_test_db, test_cache_client, monkeypatch
+):
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    
+    mock_get = AsyncMock(
+        side_effect=RedisConnectionError("Redis unavailable")
+    )
+    mock_set = AsyncMock(
+        side_effect=RedisConnectionError("Redis Unavailable")
+    )
+    monkeypatch.setattr(test_cache_client, "get", mock_get)
+    monkeypatch.setattr(test_cache_client, "set", mock_set)
+
+    resp = await client.get(f"/books/{book_id}", headers=valid_headers)
+    assert resp.status_code == 200
+
+    data = resp.json()
+    assert data["_id"] == book_id
+    assert data["title"] == known_book["title"]
+    assert data["category"] == known_book["category"]
+    assert data["price_incl"] == known_book["price_incl"]
+    mock_get.assert_awaited_once()
+    mock_set.assert_awaited_once()
