@@ -510,3 +510,39 @@ async def test_invalidate_cached_book(
         
     finally:
         await test_cache_client.delete(cache_key)
+
+@pytest.mark.asyncio
+async def test_invalidate_nonexistent_cache_key(
+    test_cache_client,
+    seeded_test_db,
+):
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    cache_key = cache_module.book_cache_key(book_id)
+    try:
+        await test_cache_client.delete(cache_key)
+        assert await test_cache_client.exists(cache_key) == 0
+        assert await cache_module.invalidate_cached_book(book_id, test_cache_client)
+        assert await test_cache_client.exists(cache_key) == 0
+
+    finally:
+        await test_cache_client.delete(cache_key)
+
+
+@pytest.mark.asyncio
+async def test_invalidate_cache_failure(
+    test_cache_client,
+    seeded_test_db,
+    monkeypatch,
+):
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+
+    mock_delete = AsyncMock(
+    side_effect=RedisConnectionError("Redis unavailable")
+    )
+    monkeypatch.setattr(test_cache_client, "delete", mock_delete)
+    assert not await cache_module.invalidate_cached_book(book_id, test_cache_client)
+    mock_delete.assert_awaited_once_with(
+        cache_module.book_cache_key(book_id)
+    )
