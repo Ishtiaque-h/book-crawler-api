@@ -35,3 +35,12 @@ async def cache_book(book_id: str, book: dict):
     except RedisError:
         pass
 
+async def invalidate_cached_book(book_id: str, redis_client: Redis | None = None) -> bool:
+    client = redis_client if redis_client is not None else cache_client
+    cache_key = book_cache_key(book_id)
+    try:
+        client.delete(cache_key)
+        return True
+    
+    except RedisError:
+        return False

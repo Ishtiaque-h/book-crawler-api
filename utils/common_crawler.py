@@ -4,10 +4,12 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
+from redis.asyncio import Redis
 from .settings import settings
 from models.constants import CrawlerType, Words
 from models.book import Book
 from utils.logger import get_logger
+from utils.cache import invalidate_cached_book
 
 
 BASE = settings.CRAWL_URL
@@ -114,8 +116,7 @@ def get_file_name(today, page_no):
     report_file.parent.mkdir(parents=True, exist_ok=True)
     return report_file
     
-
-async def crawl_books(crawler_type:CrawlerType):
+async def _crawl_books(crawler_type: CrawlerType, redis_client: Redis):
     
     log_name = "crawler"
     
@@ -242,6 +243,9 @@ async def crawl_books(crawler_type:CrawlerType):
                                     print("Match Count")
                                     print(result.matched_count)
                                     if result.matched_count>0:
+                                        invalidated = await invalidate_cached_book(str(existing_book.id), redis_client=redis_client)
+                                        if not invalidated:
+                                            logger.warning(f"Cache invalidation failed for book {existing_book.id}")
                                         await db.changes.insert_one({
                                             "type": 2,
                                             "book_id": existing_book.id,
@@ -306,5 +310,12 @@ async def crawl_books(crawler_type:CrawlerType):
         log_message = f"Daily Change Report Generation for {today.strftime('%d-%m-%Y')} Complete"
         print(log_message)
         logger.info(log_message)
+
+async def crawl_books(crawler_type: CrawlerType):
+    async with Redis.from_url(
+        settings.REDIS_URI,
+        decode_responses=True,
+    ) as redis_client:
+        await _crawl_books(crawler_type, redis_client)
         
         
