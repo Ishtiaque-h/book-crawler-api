@@ -471,7 +471,7 @@ async def test_cache_failure_falls_back_to_mongodb(
 ):
     known_book = seeded_test_db["books"][0]
     book_id = str(known_book["_id"])
-    
+
     mock_get = AsyncMock(
         side_effect=RedisConnectionError("Redis unavailable")
     )
@@ -491,3 +491,22 @@ async def test_cache_failure_falls_back_to_mongodb(
     assert data["price_incl"] == known_book["price_incl"]
     mock_get.assert_awaited_once()
     mock_set.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_invalidate_cached_book(
+    test_cache_client,
+    seeded_test_db,
+):
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    cache_key = cache_module.book_cache_key(book_id)
+    try:
+        await test_cache_client.set(
+            cache_key, json.dumps(known_book, default=str), ex=settings.CACHE_TTL_SECONDS
+        )
+        assert await test_cache_client.exists(cache_key) == 1
+        assert await cache_module.invalidate_cached_book(book_id, test_cache_client)
+        assert await test_cache_client.exists(cache_key) == 0
+        
+    finally:
+        await test_cache_client.delete(cache_key)
