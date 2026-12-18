@@ -83,7 +83,9 @@ jobs:
                   "MongoDB or Redis did not become ready"
               )
 
-          mongo_client = MongoClient("mongodb://localhost:27017")
+          mongo_client = MongoClient(
+              "mongodb://localhost:27017/?directConnection=true"
+          )
           mongo_client.admin.command(
               "replSetInitiate",
               {
