@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      MONGO_URI: mongodb://localhost:27017
+      MONGO_URI: mongodb://localhost:27017/?replicaSet=rs0
       MONGO_DB: book_crawler_ci
       REDIS_URI: redis://localhost:6379/0
       CACHE_TTL: "300"
@@ -30,6 +30,7 @@ jobs:
     services:
       mongo:
         image: mongo:7
+        command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
         ports:
           - 27017:27017
 
@@ -63,7 +64,7 @@ jobs:
           for attempt in range(30):
               try:
                   MongoClient(
-                      "mongodb://localhost:27017",
+                      "mongodb://localhost:27017/?directConnection=true",
                       serverSelectionTimeoutMS=1000,
                   ).admin.command("ping")
 
@@ -81,6 +82,32 @@ jobs:
               raise RuntimeError(
                   "MongoDB or Redis did not become ready"
               )
+
+          mongo_client = MongoClient("mongodb://localhost:27017")
+          mongo_client.admin.command(
+              "replSetInitiate",
+              {
+                  "_id": "rs0",
+                  "members": [{"_id": 0, "host": "localhost:27017"}],
+              },
+          )
+
+          replica_set_client = MongoClient(
+              "mongodb://localhost:27017/?replicaSet=rs0",
+              serverSelectionTimeoutMS=1000,
+          )
+          for attempt in range(30):
+              try:
+                  if replica_set_client.admin.command("hello").get(
+                      "isWritablePrimary"
+                  ):
+                      print("MongoDB replica set is ready")
+                      break
+              except Exception as exc:
+                  print(f"Waiting for MongoDB replica set: {exc}")
+              time.sleep(2)
+          else:
+              raise RuntimeError("MongoDB replica set did not become ready")
           PY
 
       - name: Run tests
