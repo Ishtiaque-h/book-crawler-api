@@ -496,6 +496,70 @@ async def test_cache_failure_falls_back_to_mongodb(
     mock_set.assert_awaited_once()
 
 @pytest.mark.asyncio
+async def test_cache_operation_metrics(monkeypatch):
+    outcomes = (
+        "hit",
+        "miss",
+        "read_error",
+        "write_error",
+        "invalidation_success",
+        "invalidation_error",
+    )
+    before = {
+        outcome: REGISTRY.get_sample_value(
+            "book_cache_operations_total", {"outcome": outcome}
+        ) or 0
+        for outcome in outcomes
+    }
+
+    mock_get = AsyncMock(
+        side_effect=[
+            None,
+            json.dumps({"title": "Cached book"}),
+            RedisConnectionError("Redis unavailable"),
+            "{invalid json",
+        ]
+    )
+    mock_set = AsyncMock(
+        side_effect=RedisConnectionError("Redis unavailable")
+    )
+    mock_delete = AsyncMock(
+        side_effect=[1, RedisConnectionError("Redis unavailable")]
+    )
+    monkeypatch.setattr(
+        cache_module,
+        "cache_client",
+        SimpleNamespace(get=mock_get, set=mock_set, delete=mock_delete),
+    )
+
+    assert await cache_module.get_cached_book("book-1") is None
+    assert await cache_module.get_cached_book("book-1") == {
+        "title": "Cached book"
+    }
+    assert await cache_module.get_cached_book("book-1") is None
+    assert await cache_module.get_cached_book("book-1") is None
+    await cache_module.cache_book("book-1", {"title": "Book"})
+    assert await cache_module.invalidate_cached_book("book-1")
+    assert not await cache_module.invalidate_cached_book("book-1")
+
+    expected_increments = {
+        "hit": 1,
+        "miss": 1,
+        "read_error": 2,
+        "write_error": 1,
+        "invalidation_success": 1,
+        "invalidation_error": 1,
+    }
+    for outcome, increment in expected_increments.items():
+        assert REGISTRY.get_sample_value(
+            "book_cache_operations_total", {"outcome": outcome}
+        ) == before[outcome] + increment
+
+    assert mock_get.await_count == 4
+    mock_set.assert_awaited_once()
+    assert mock_delete.await_count == 2
+
+@pytest.mark.asyncio
 async def test_invalidate_cached_book(
     test_cache_client,
     seeded_test_db,
