@@ -778,3 +778,38 @@ async def test_book_update_survives_cache_invalidation_failure(
         assert await test_cache_client.get(cache_key) == original_cache_value
     finally:
         await test_cache_client.delete(cache_key)
+
+@pytest.mark.asyncio
+async def test_rate_limiting_survives_redis_failure(
+    client, valid_headers, monkeypatch
+):
+    limiter.reset()
+    limiter._fallback_storage.reset()
+    limiter._storage_dead = False
+    limiter._Limiter__check_backend_count = 0
+    limiter._Limiter__last_check_backend = 0.0
+
+    try:
+        with monkeypatch.context() as patch_context:
+            mock_incr = Mock(
+                side_effect=RedisConnectionError("Redis unavailable")
+            )
+            mock_check = Mock(return_value=False)
+            patch_context.setattr(limiter._storage, "incr", mock_incr)
+            patch_context.setattr(limiter._storage, "check", mock_check)
+
+            for _ in range(100):
+                response = await client.get("/books", headers=valid_headers)
+                assert response.status_code == 200
+
+            response = await client.get("/books", headers=valid_headers)
+            assert response.status_code == 429
+
+            mock_incr.assert_called()
+            mock_check.assert_called()
+    finally:
+        limiter.reset()
+        limiter._fallback_storage.reset()
+        limiter._storage_dead = False
+        limiter._Limiter__check_backend_count = 0
+        limiter._Limiter__last_check_backend = 0.0

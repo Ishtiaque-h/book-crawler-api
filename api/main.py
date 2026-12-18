@@ -22,7 +22,8 @@ from utils.cache import get_cached_book, cache_book
 
 limiter = Limiter(
     key_func=get_remote_address,
-    storage_uri=settings.REDIS_URI
+    storage_uri=settings.REDIS_URI,
+    in_memory_fallback_enabled=True,
 )
 rate_limit = f"{settings.LIMITER_FREQUENCY}/{settings.LIMITER_TIMING}"
 
