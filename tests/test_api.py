@@ -13,6 +13,8 @@ import api.main as api_main
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 import utils.cache as cache_module
+from utils.common_crawler import update_book_and_record_change
+from unittest.mock import Mock
 
 
 if sys.platform.startswith("win"):
@@ -546,3 +548,59 @@ async def test_invalidate_cache_failure(
     mock_delete.assert_awaited_once_with(
         cache_module.book_cache_key(book_id)
     )
+
+@pytest.mark.asyncio
+async def test_update_book_and_record_change_success(
+    seeded_test_db,
+    test_cache_client,
+):
+    db = seeded_test_db["db"]
+    known_book = seeded_test_db["books"][0]
+    book_id = known_book["_id"]
+    cache_key = cache_module.book_cache_key(book_id)
+    parsed = {
+        "price_incl": 25.0,
+        "content_hash": "updated_hash",
+    }
+
+    change_document = {
+        "_id": ObjectId(),
+        "type": 2,
+        "book_id": book_id,
+        "updated_at": datetime.now(),
+        "changes": {
+            "previous_price_incl": known_book["price_incl"],
+            "current_price_incl": 25.0,
+        },
+    }
+    logger = Mock()
+
+    try:
+        await test_cache_client.set(
+            cache_key, json.dumps(known_book, default=str), ex=settings.CACHE_TTL_SECONDS
+        )
+        assert await test_cache_client.exists(cache_key) == 1
+
+        assert await update_book_and_record_change(
+            db, book_id, parsed, change_document, test_cache_client, logger
+        )
+
+        updated_book = await db.books.find_one({"_id": book_id})
+        assert updated_book["price_incl"] == parsed["price_incl"]
+        assert updated_book["price_incl"] != known_book["price_incl"]
+        assert updated_book["content_hash"] == parsed["content_hash"]
+        assert updated_book["content_hash"] != known_book.get("content_hash")
+
+        recorded_change = await db.changes.find_one(
+            {"_id": change_document["_id"]}
+        )
+        assert recorded_change is not None
+        assert recorded_change["type"] == change_document["type"]
+        assert recorded_change["book_id"] == book_id
+        assert recorded_change["changes"] == change_document["changes"]
+
+        assert await test_cache_client.exists(cache_key) == 0
+        logger.warning.assert_not_called()
+
+    finally:
+        await test_cache_client.delete(cache_key)

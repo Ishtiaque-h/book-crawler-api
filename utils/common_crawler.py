@@ -130,8 +130,8 @@ async def _crawl_books(crawler_type: CrawlerType, redis_client: Redis):
     mongo_client = AsyncIOMotorClient(settings.MONGO_URI)
     db = mongo_client[settings.MONGO_DB]
     books = db["books"]
-    books.create_index("upc", unique=True)
-    books.create_index("source_url", unique=True)
+    await books.create_index("upc", unique=True)
+    await books.create_index("source_url", unique=True)
     
     today = datetime.today().replace(hour=0, minute=0, second=0, microsecond=0)
     tomorrow = today + timedelta(days=1)
@@ -191,14 +191,14 @@ async def _crawl_books(crawler_type: CrawlerType, redis_client: Redis):
                         logger.info(log_message)
                         async with await mongo_client.start_session() as session:
                             async with session.start_transaction():
-                                new_book = await books.insert_one(parsed)
+                                new_book = await books.insert_one(parsed, session=session)
                                 if crawler_type==CrawlerType.Scheduler:
                                     await db.changes.insert_one({
                                         "type": 1,
                                         "book_id": new_book.inserted_id,
                                         "source_url": detail_url,
                                         "updated_at": datetime.now(),
-                                    })
+                                    }, session=session)
                     else:
                         existing_book = Book(**existing)
                         if existing_book.content_hash != parsed.get("content_hash"):
@@ -237,24 +237,22 @@ async def _crawl_books(crawler_type: CrawlerType, redis_client: Redis):
                             
                             change_description = ", ".join(change_description)+ " changed"
                             
-                            async with await mongo_client.start_session() as session:
-                                async with session.start_transaction():
-                                    result = await books.update_one({"_id": ObjectId(existing_book.id)}, {"$set": parsed})
-                                    print("Match Count")
-                                    print(result.matched_count)
-                                    if result.matched_count>0:
-                                        invalidated = await invalidate_cached_book(str(existing_book.id), redis_client=redis_client)
-                                        if not invalidated:
-                                            logger.warning(f"Cache invalidation failed for book {existing_book.id}")
-                                        await db.changes.insert_one({
-                                            "type": 2,
-                                            "book_id": existing_book.id,
-                                            "source_url": detail_url,
-                                            "updated_at": datetime.now(),
-                                            "change_description":change_description,
-                                            "changes":changes,
-                                        })
-                            
+                            updated = await update_book_and_record_change(
+                                db=db,
+                                book_id=str(existing_book.id),
+                                parsed=parsed,
+                                change_document={
+                                    "type": 2,
+                                    "book_id": ObjectId(existing_book.id),
+                                    "source_url": detail_url,
+                                    "updated_at": datetime.now(),
+                                    "change_description": change_description,
+                                    "changes": changes,
+                                },
+                                redis_client=redis_client,
+                                logger=logger,
+                            )
+                                                        
                             log_message = "Updated Data for:\n"+parsed.get("title")+", URL: "+parsed.get("source_url")
                             print(log_message)
                             print(change_description)
@@ -318,4 +316,42 @@ async def crawl_books(crawler_type: CrawlerType):
     ) as redis_client:
         await _crawl_books(crawler_type, redis_client)
         
-        
+async def update_book_and_record_change(
+    db,
+    book_id: str,
+    parsed: dict,
+    change_document: dict,
+    redis_client: Redis,
+    logger,
+) -> bool:
+    books = db["books"]
+    mongo_id = ObjectId(book_id)
+
+    async with await db.client.start_session() as session:
+        async with session.start_transaction():
+            result = await books.update_one(
+                {"_id": mongo_id},
+                {"$set": parsed},
+                session=session,
+            )
+
+            if result.matched_count > 0:
+                await db.changes.insert_one(
+                    change_document,
+                    session=session,
+                )
+
+    if result.matched_count == 0:
+        return False
+
+    invalidated = await invalidate_cached_book(
+        str(mongo_id),
+        redis_client=redis_client,
+    )
+
+    if not invalidated:
+        logger.warning(
+            f"Cache invalidation failed for book {mongo_id}"
+        )
+
+    return True
