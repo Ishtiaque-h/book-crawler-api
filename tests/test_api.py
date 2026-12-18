@@ -15,6 +15,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 import utils.cache as cache_module
 from utils.common_crawler import update_book_and_record_change
 from unittest.mock import Mock
+from pymongo.errors import DuplicateKeyError
 
 
 if sys.platform.startswith("win"):
@@ -602,5 +603,59 @@ async def test_update_book_and_record_change_success(
         assert await test_cache_client.exists(cache_key) == 0
         logger.warning.assert_not_called()
 
+    finally:
+        await test_cache_client.delete(cache_key)
+
+@pytest.mark.asyncio
+async def test_update_book_rolls_back_on_change_insert_failure(
+    seeded_test_db, test_cache_client
+):
+    db = seeded_test_db["db"]
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    cache_key = cache_module.book_cache_key(book_id)
+    parsed = {
+        "price_incl": 25.0,
+        "content_hash": "rollback_hash",
+    }
+    original_change = await db.changes.find_one({"book_id": known_book["_id"]})
+    assert original_change is not None
+    change_document = {
+        **original_change,
+        "type": 2,
+        "updated_at": datetime.now(),
+        "changes": {
+            "previous_price_incl": known_book["price_incl"],
+            "current_price_incl": parsed["price_incl"],
+        },
+    }
+    logger = Mock()
+    original_cache_value = json.dumps(known_book, default=str)
+
+    try:
+        await test_cache_client.set(
+            cache_key, original_cache_value, ex=settings.CACHE_TTL_SECONDS
+        )
+        assert await test_cache_client.exists(cache_key) == 1
+
+        with pytest.raises(DuplicateKeyError):
+            await update_book_and_record_change(
+                db,
+                book_id,
+                parsed,
+                change_document,
+                test_cache_client,
+                logger,
+            )
+
+        stored_book = await db.books.find_one({"_id": known_book["_id"]})
+        assert stored_book["price_incl"] == known_book["price_incl"]
+        assert stored_book.get("content_hash") == known_book.get("content_hash")
+
+        stored_change = await db.changes.find_one({"_id": original_change["_id"]})
+        assert stored_change == original_change
+
+        assert await test_cache_client.get(cache_key) == original_cache_value
+        logger.warning.assert_not_called()
     finally:
         await test_cache_client.delete(cache_key)
