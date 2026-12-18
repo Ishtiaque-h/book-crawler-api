@@ -713,3 +713,68 @@ async def test_update_nonexistent_book(
         logger.warning.assert_not_called()
     finally:
         await test_cache_client.delete(cache_key)
+
+@pytest.mark.asyncio
+async def test_book_update_survives_cache_invalidation_failure(
+    seeded_test_db, test_cache_client, monkeypatch
+):
+    db = seeded_test_db["db"]
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    cache_key = cache_module.book_cache_key(book_id)
+    parsed = {
+        "price_incl": 26.0,
+        "content_hash": "cache_invalidation_failure_hash",
+    }
+    change_document = {
+        "_id": ObjectId(),
+        "type": 2,
+        "book_id": known_book["_id"],
+        "updated_at": datetime.now(),
+        "changes": {
+            "previous_price_incl": known_book["price_incl"],
+            "current_price_incl": parsed["price_incl"],
+        },
+    }
+    logger = Mock()
+    original_cache_value = json.dumps(known_book, default=str)
+
+    try:
+        await test_cache_client.set(
+            cache_key, original_cache_value, ex=settings.CACHE_TTL_SECONDS
+        )
+        assert await test_cache_client.exists(cache_key) == 1
+
+        with monkeypatch.context() as patch_context:
+            mock_delete = AsyncMock(
+                side_effect=RedisConnectionError("Redis unavailable")
+            )
+            patch_context.setattr(test_cache_client, "delete", mock_delete)
+
+            assert await update_book_and_record_change(
+                db,
+                book_id,
+                parsed,
+                change_document,
+                test_cache_client,
+                logger,
+            )
+            mock_delete.assert_awaited_once_with(cache_key)
+            logger.warning.assert_called_once_with(
+                f"Cache invalidation failed for book {book_id}"
+            )
+
+        updated_book = await db.books.find_one({"_id": known_book["_id"]})
+        assert updated_book["price_incl"] == parsed["price_incl"]
+        assert updated_book["content_hash"] == parsed["content_hash"]
+
+        recorded_change = await db.changes.find_one(
+            {"_id": change_document["_id"]}
+        )
+        assert recorded_change is not None
+        assert recorded_change["book_id"] == known_book["_id"]
+        assert recorded_change["changes"] == change_document["changes"]
+
+        assert await test_cache_client.get(cache_key) == original_cache_value
+    finally:
+        await test_cache_client.delete(cache_key)
