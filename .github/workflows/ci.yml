@@ -28,11 +28,6 @@ jobs:
       LIMITER_TIMING: hour
 
     services:
-      mongo:
-        image: mongo:7
-        ports:
-          - 27017:27017
-
       redis:
         image: redis:7-alpine
         ports:
@@ -53,19 +48,52 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Start MongoDB replica set
+        run: |
+          docker run -d \
+            --name ci-mongo \
+            -p 127.0.0.1:27017:27017 \
+            mongo:7 mongod --replSet rs0 --bind_ip_all
+
+          ready=0
+
+          for attempt in {1..30}; do
+            if docker exec ci-mongo mongosh --quiet \
+              --eval 'quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)'; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+
+          test "$ready" -eq 1
+
+          docker exec ci-mongo mongosh --quiet --eval '
+            const result = rs.initiate({
+              _id: "rs0",
+              members: [{_id: 0, host: "localhost:27017"}]
+            });
+            quit(result.ok === 1 ? 0 : 1);
+          '
+          
       - name: Wait for MongoDB and Redis
         run: |
           python - <<'PY'
           import time
           from pymongo import MongoClient
           import redis
+          import os
 
           for attempt in range(30):
               try:
-                  MongoClient(
-                      "mongodb://localhost:27017",
+                  with MongoClient(
+                      os.environ["MONGO_URI"],
                       serverSelectionTimeoutMS=1000,
-                  ).admin.command("ping")
+                  ) as mongo_client:
+                      hello = mongo_client.admin.command("hello")
+
+                      if not hello.get("isWritablePrimary") or hello.get("setName") != "rs0":
+                          raise RuntimeError("MongoDB replica set is not ready")
 
                   redis.Redis.from_url(
                       "redis://localhost:6379/0"

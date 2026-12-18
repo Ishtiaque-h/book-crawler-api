@@ -8,15 +8,15 @@ services:
       - mongo_data:/data/db
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     healthcheck:
-    test:
-      - CMD
-      - mongosh
-      - --quiet
-      - --eval
-      - "const h = db.hello(); quit(h.isWritablePrimary && h.setName === 'rs0' ? 0 : 1)"
-    interval: 5s
-    timeout: 5s
-    retries: 10
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "const h = db.hello(); quit(h.isWritablePrimary && h.setName === 'rs0' ? 0 : 1)"
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7-alpine
