@@ -813,3 +813,64 @@ async def test_rate_limiting_survives_redis_failure(
         limiter._storage_dead = False
         limiter._Limiter__check_backend_count = 0
         limiter._Limiter__last_check_backend = 0.0
+
+@pytest.mark.asyncio
+async def test_book_detail_survives_redis_outage(
+    client, valid_headers, seeded_test_db,
+    test_cache_client, monkeypatch
+):
+    limiter.reset()
+    limiter._fallback_storage.reset()
+    limiter._storage_dead = False
+    limiter._Limiter__check_backend_count = 0
+    limiter._Limiter__last_check_backend = 0.0
+
+    known_book = seeded_test_db["books"][0]
+    book_id = str(known_book["_id"])
+    expected_book = {
+        key: value
+        for key, value in known_book.items()
+        if key not in {"_id", "crawled_at", "raw_html", "content_hash"}
+    }
+    expected_book["_id"] = book_id
+
+    try:
+        with monkeypatch.context() as patch_context:
+            mock_get = AsyncMock(
+                side_effect=RedisConnectionError("Redis unavailable")
+            )
+            mock_set = AsyncMock(
+                side_effect=RedisConnectionError("Redis unavailable")
+            )
+            mock_incr = Mock(
+                side_effect=RedisConnectionError("Redis unavailable")
+            )
+            mock_check = Mock(return_value=False)
+            patch_context.setattr(test_cache_client, "get", mock_get)
+            patch_context.setattr(test_cache_client, "set", mock_set)
+            patch_context.setattr(limiter._storage, "incr", mock_incr)
+            patch_context.setattr(limiter._storage, "check", mock_check)
+
+            first_response = await client.get(
+                f"/books/{book_id}", headers=valid_headers
+            )
+            assert first_response.status_code == 200
+            assert limiter._storage_dead
+
+            response = await client.get(
+                f"/books/{book_id}", headers=valid_headers
+            )
+            assert response.status_code == 200
+            assert response.json() == expected_book
+            assert limiter._storage_dead
+
+            assert mock_get.await_count == 2
+            assert mock_set.await_count == 2
+            mock_incr.assert_called()
+            mock_check.assert_called()
+    finally:
+        limiter.reset()
+        limiter._fallback_storage.reset()
+        limiter._storage_dead = False
+        limiter._Limiter__check_backend_count = 0
+        limiter._Limiter__last_check_backend = 0.0
