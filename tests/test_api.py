@@ -659,3 +659,57 @@ async def test_update_book_rolls_back_on_change_insert_failure(
         logger.warning.assert_not_called()
     finally:
         await test_cache_client.delete(cache_key)
+
+@pytest.mark.asyncio
+async def test_update_nonexistent_book(
+    seeded_test_db, test_cache_client
+):
+    db = seeded_test_db["db"]
+    nonexistent_id = ObjectId()
+    book_id = str(nonexistent_id)
+    cache_key = cache_module.book_cache_key(book_id)
+    parsed = {
+        "price_incl": 25.0,
+        "content_hash": "nonexistent_hash",
+    }
+    change_document = {
+        "_id": ObjectId(),
+        "type": 2,
+        "book_id": nonexistent_id,
+        "updated_at": datetime.now(),
+        "changes": {
+            "previous_price_incl": 15.0,
+            "current_price_incl": parsed["price_incl"],
+        },
+    }
+    logger = Mock()
+    original_cache_value = json.dumps(
+        {"_id": book_id, "stale": True}
+    )
+    initial_book_count = await db.books.count_documents({})
+    initial_change_count = await db.changes.count_documents({})
+
+    try:
+        assert await db.books.find_one({"_id": nonexistent_id}) is None
+        await test_cache_client.set(
+            cache_key, original_cache_value, ex=settings.CACHE_TTL_SECONDS
+        )
+        assert await test_cache_client.exists(cache_key) == 1
+
+        assert not await update_book_and_record_change(
+            db,
+            book_id,
+            parsed,
+            change_document,
+            test_cache_client,
+            logger,
+        )
+
+        assert await db.books.find_one({"_id": nonexistent_id}) is None
+        assert await db.books.count_documents({}) == initial_book_count
+        assert await db.changes.count_documents({}) == initial_change_count
+        assert await db.changes.find_one({"_id": change_document["_id"]}) is None
+        assert await test_cache_client.get(cache_key) == original_cache_value
+        logger.warning.assert_not_called()
+    finally:
+        await test_cache_client.delete(cache_key)
