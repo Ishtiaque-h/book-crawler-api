@@ -16,6 +16,7 @@ import utils.cache as cache_module
 from utils.common_crawler import update_book_and_record_change
 from unittest.mock import Mock
 from pymongo.errors import DuplicateKeyError
+from prometheus_client.parser import text_string_to_metric_families
 
 
 if sys.platform.startswith("win"):
@@ -938,3 +939,33 @@ async def test_book_detail_survives_redis_outage(
         limiter._storage_dead = False
         limiter._Limiter__check_backend_count = 0
         limiter._Limiter__last_check_backend = 0.0
+
+@pytest.mark.asyncio
+async def test_cache_metrics_exposed(client, monkeypatch):
+    outcome_labels = {"outcome": "miss"}
+    initial_count = REGISTRY.get_sample_value(
+        "book_cache_operations_total", outcome_labels
+    ) or 0
+    mock_get = AsyncMock(return_value=None)
+    monkeypatch.setattr(cache_module.cache_client, "get", mock_get)
+
+    assert await cache_module.get_cached_book("metrics-test") is None
+    mock_get.assert_awaited_once_with(
+        cache_module.book_cache_key("metrics-test")
+    )
+
+    response = await client.get("/metrics")
+    assert response.status_code == 200
+
+    miss_sample = next(
+        (
+            sample
+            for family in text_string_to_metric_families(response.text)
+            for sample in family.samples
+            if sample.name == "book_cache_operations_total"
+            and sample.labels == outcome_labels
+        ),
+        None,
+    )
+    assert miss_sample is not None
+    assert miss_sample.value == initial_count + 1
