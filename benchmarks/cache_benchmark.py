@@ -101,6 +101,23 @@ def main(book_id, iterations=500):
             delta = after.get(outcome, 0) - before.get(outcome, 0)
             print(f"{outcome}: {delta}")
 
+        miss_stats = calculate_statistics(misses)
+        hit_stats = calculate_statistics(hits)
+
+        print(f"\nRequests per scenario: {iterations}\n")
+
+        for metric in ("mean", "p50", "p95"):
+            miss = miss_stats[metric]
+            hit = hit_stats[metric]
+            reduction = percentage_reduction(miss, hit)
+
+            print(
+                f"{metric.upper():5s} | "
+                f"Miss: {miss:.3f} ms | "
+                f"Hit: {hit:.3f} ms | "
+                f"Reduction: {reduction:.2f}%"
+            )
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Usage: python -m benchmarks.cache_benchmark BOOK_ID")
